@@ -160,6 +160,7 @@ def build_model_from_config(config: Dict[str, Any], device: torch.device) -> Mar
         fixed_nu=config["head"].get("fixed_nu", 3.0),
         log_scale_min=config["head"].get("log_scale_min", -7.0),
         log_scale_max=config["head"].get("log_scale_max", 5.0),
+        pretrained=config["backbone"].get("pretrained", False),
     ).to(device)
 
 
@@ -294,6 +295,7 @@ def train_model(
         fixed_nu=config["head"].get("fixed_nu", 3.0),
         log_scale_min=config["head"].get("log_scale_min", -7.0),
         log_scale_max=config["head"].get("log_scale_max", 5.0),
+        pretrained=config["backbone"].get("pretrained", False),
     ).to(device)
 
     ema = ModelEMA(model, decay=config.get("ema", {}).get("decay", 0.999))
@@ -320,6 +322,12 @@ def train_model(
         for p in model.backbone.parameters():
             p.requires_grad = False
 
+    loss_cfg = config.get("loss_weights", {})
+    w_az = float(loss_cfg.get("azimuth", 1.0))
+    w_el = float(loss_cfg.get("elevation", 1.0))
+    w_rho = float(loss_cfg.get("rho", 1.0))
+    channel_weights = torch.tensor([w_az, w_el, w_rho], device=device, dtype=torch.float32).view(1, 3, 1, 1)
+
     opt_stage1 = torch.optim.AdamW([
         {"params": model.backbone.parameters(), "lr": config["optimizer"]["lr_stage1"]["backbone"]},
         {"params": model.head.obj_branch.parameters(), "lr": config["optimizer"]["lr_stage1"]["neck_head"]},
@@ -340,7 +348,7 @@ def train_model(
             with torch.cuda.amp.autocast(enabled=use_amp):
                 preds = model(imgs)
                 l_focal = focal_heatmap_loss(preds["obj_logits"], heatmap_gt, ignore_mask)
-                l_reg = smooth_l1_regression_loss(preds["mu"], reg_target, reg_mask)
+                l_reg = smooth_l1_regression_loss(preds["mu"], reg_target, reg_mask, channel_weights=channel_weights)
                 loss = (l_focal + l_reg) / grad_accum_steps
 
             scaler.scale(loss).backward()
@@ -420,17 +428,17 @@ def train_model(
                 log_scale = preds.get("log_scale")
                 
                 if head_type == "gaussian":
-                    l_nll = gaussian_nll_loss(mu, log_scale, reg_target, reg_mask)
+                    l_nll = gaussian_nll_loss(mu, log_scale, reg_target, reg_mask, channel_weights=channel_weights)
                 elif head_type == "gaussian_beta":
                     beta_val = config["head"].get("beta_nll", 0.5)
-                    l_nll = gaussian_beta_nll_loss(mu, log_scale, reg_target, reg_mask, beta=beta_val)
+                    l_nll = gaussian_beta_nll_loss(mu, log_scale, reg_target, reg_mask, beta=beta_val, channel_weights=channel_weights)
                 elif head_type in ["student_t", "student_t_fixed"]:
                     nu = preds["nu"]
-                    l_nll = student_t_nll_loss(mu, log_scale, nu, reg_target, reg_mask)
+                    l_nll = student_t_nll_loss(mu, log_scale, nu, reg_target, reg_mask, channel_weights=channel_weights)
                 elif head_type == "cauchy":
-                    l_nll = cauchy_nll_loss(mu, log_scale, reg_target, reg_mask)
+                    l_nll = cauchy_nll_loss(mu, log_scale, reg_target, reg_mask, channel_weights=channel_weights)
                 elif head_type == "mse_fixed":
-                    l_nll = smooth_l1_regression_loss(mu, reg_target, reg_mask)
+                    l_nll = smooth_l1_regression_loss(mu, reg_target, reg_mask, channel_weights=channel_weights)
                 else:
                     raise ValueError(f"Unknown head type: {head_type}")
 

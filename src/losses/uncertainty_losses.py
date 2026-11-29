@@ -53,6 +53,7 @@ def gaussian_nll_loss(
     mask: torch.Tensor,
     log_scale_min: float = -7.0,
     log_scale_max: float = 5.0,
+    channel_weights: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """
     Standard Gaussian NLL:
@@ -68,6 +69,9 @@ def gaussian_nll_loss(
     const = 0.5 * math.log(2.0 * math.pi)
     nll = log_scale + 0.5 * scaled_res_sq + const
 
+    if channel_weights is not None:
+        nll = nll * channel_weights
+
     # Apply mask [B, 1, H, W] over channels [B, 3, H, W]
     valid_nll = (nll * mask).sum()
     num_valid = (mask.sum() * target.shape[1]).clamp(min=1.0)
@@ -82,6 +86,7 @@ def gaussian_beta_nll_loss(
     beta: float = 0.5,
     log_scale_min: float = -7.0,
     log_scale_max: float = 5.0,
+    channel_weights: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """
     Gaussian beta-NLL loss (Seitzer et al., 2022) to avoid gradient weighting pathology:
@@ -100,6 +105,9 @@ def gaussian_beta_nll_loss(
     weight = (scale.detach()) ** (2.0 * beta)
     weighted_nll = weight * nll
 
+    if channel_weights is not None:
+        weighted_nll = weighted_nll * channel_weights
+
     valid_loss = (weighted_nll * mask).sum()
     num_valid = (mask.sum() * target.shape[1]).clamp(min=1.0)
     return valid_loss / num_valid
@@ -113,6 +121,7 @@ def student_t_nll_loss(
     mask: torch.Tensor,
     log_scale_min: float = -7.0,
     log_scale_max: float = 5.0,
+    channel_weights: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """
     Student-t NLL:
@@ -135,6 +144,9 @@ def student_t_nll_loss(
 
     nll = term1 + term2 + term3 + term4 + term5
 
+    if channel_weights is not None:
+        nll = nll * channel_weights
+
     valid_nll = (nll * mask).sum()
     num_valid = (mask.sum() * target.shape[1]).clamp(min=1.0)
     return valid_nll / num_valid
@@ -147,6 +159,7 @@ def cauchy_nll_loss(
     mask: torch.Tensor,
     log_scale_min: float = -7.0,
     log_scale_max: float = 5.0,
+    channel_weights: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """
     Cauchy NLL (Student-t with fixed nu = 1):
@@ -160,6 +173,9 @@ def cauchy_nll_loss(
     const = math.log(math.pi)
     nll = const + log_scale + torch.log1p(scaled_res_sq)
 
+    if channel_weights is not None:
+        nll = nll * channel_weights
+
     valid_nll = (nll * mask).sum()
     num_valid = (mask.sum() * target.shape[1]).clamp(min=1.0)
     return valid_nll / num_valid
@@ -170,11 +186,14 @@ def smooth_l1_regression_loss(
     target: torch.Tensor,
     mask: torch.Tensor,
     beta: float = 0.1,
+    channel_weights: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Robust Smooth-L1 loss used for Stage 1 mean-only warm-up."""
     diff = torch.abs(mu - target)
     cond = diff < beta
     loss = torch.where(cond, 0.5 * (diff ** 2) / beta, diff - 0.5 * beta)
+    if channel_weights is not None:
+        loss = loss * channel_weights
     valid_loss = (loss * mask).sum()
     num_valid = (mask.sum() * target.shape[1]).clamp(min=1.0)
     return valid_loss / num_valid

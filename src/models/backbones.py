@@ -66,16 +66,16 @@ class ResNet9(nn.Module):
 
 class ResNet18Stride8(nn.Module):
     """
-    Standard torchvision ResNet-18 adapted for stride 8 output.
-    Initial conv+pool gives stride 4.
-    layer1: stride 1 (accum stride 4)
-    layer2: stride 2 (accum stride 8)
-    layer3 & layer4: dilated / strided to maintain stride 8 and merged via FPN neck.
+    ResNet-18 adapted with an FPN-style multi-scale fusion neck.
+    Combines high-resolution features from layer1 (stride 4) and layer2 (stride 8)
+    with semantic context from layer3 (stride 16) and layer4 (stride 32).
+    Outputs a rich stride-8 feature map with `neck_channels`.
     """
-    def __init__(self, in_channels: int = 3, neck_channels: int = 128):
+    def __init__(self, in_channels: int = 3, neck_channels: int = 128, pretrained: bool = False):
         super().__init__()
         import torchvision.models as models
-        base = models.resnet18(weights=None)
+        weights = models.ResNet18_Weights.DEFAULT if pretrained else None
+        base = models.resnet18(weights=weights)
         
         self.conv1 = base.conv1
         self.bn1 = base.bn1
@@ -84,26 +84,52 @@ class ResNet18Stride8(nn.Module):
         
         self.layer1 = base.layer1    # Stride 4, 64 channels
         self.layer2 = base.layer2    # Stride 8, 128 channels
-        
-        # Lateral projection to neck_channels
+        self.layer3 = base.layer3    # Stride 16, 256 channels
+        self.layer4 = base.layer4    # Stride 32, 512 channels
+
+        # Lateral 1x1 convolutions
+        self.lat1 = nn.Conv2d(64, neck_channels, 1)
         self.lat2 = nn.Conv2d(128, neck_channels, 1)
+        self.lat3 = nn.Conv2d(256, neck_channels, 1)
+        self.lat4 = nn.Conv2d(512, neck_channels, 1)
+
+        # Smooth convolution at stride 8
+        self.smooth = nn.Sequential(
+            nn.Conv2d(neck_channels, neck_channels, 3, padding=1, bias=False),
+            nn.BatchNorm2d(neck_channels),
+            nn.ReLU(inplace=True)
+        )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = self.maxpool(self.relu(self.bn1(self.conv1(x))))
-        x = self.layer1(x)
-        x2 = self.layer2(x)  # [B, 128, H/8, W/8]
-        return self.lat2(x2)
+        c1 = self.layer1(x)   # [B, 64, H/4, W/4]
+        c2 = self.layer2(c1)  # [B, 128, H/8, W/8]
+        c3 = self.layer3(c2)  # [B, 256, H/16, W/16]
+        c4 = self.layer4(c3)  # [B, 512, H/32, W/32]
+
+        # FPN feature fusion to stride 8:
+        # Downsample c1 (stride 4 -> stride 8) with average pooling
+        p1 = F.avg_pool2d(self.lat1(c1), kernel_size=2, stride=2)
+        p2 = self.lat2(c2)
+        p3 = F.interpolate(self.lat3(c3), size=c2.shape[-2:], mode="bilinear", align_corners=False)
+        p4 = F.interpolate(self.lat4(c4), size=c2.shape[-2:], mode="bilinear", align_corners=False)
+
+        fused = self.smooth(p1 + p2 + p3 + p4)
+        return fused
 
 
 class ResNet50Stride8(nn.Module):
     """
-    Standard torchvision ResNet-50 adapted for stride 8 output.
-    Uses layer1 (stride 4) and layer2 (stride 8) with 1x1 lateral projection.
+    ResNet-50 with full depth and FPN top-down & bottom-up multi-scale fusion.
+    Utilizes all 50 layers (layers 1-4) instead of truncating at layer 2.
+    Fuses spatial detail (layer 1: stride 4) and semantic depth cues (layers 3 & 4: stride 16 & 32)
+    into a high-resolution stride-8 representation.
     """
-    def __init__(self, in_channels: int = 3, neck_channels: int = 128):
+    def __init__(self, in_channels: int = 3, neck_channels: int = 128, pretrained: bool = False):
         super().__init__()
         import torchvision.models as models
-        base = models.resnet50(weights=None)
+        weights = models.ResNet50_Weights.DEFAULT if pretrained else None
+        base = models.resnet50(weights=weights)
         
         self.conv1 = base.conv1
         self.bn1 = base.bn1
@@ -112,14 +138,37 @@ class ResNet50Stride8(nn.Module):
         
         self.layer1 = base.layer1    # Stride 4, 256 channels
         self.layer2 = base.layer2    # Stride 8, 512 channels
-        
+        self.layer3 = base.layer3    # Stride 16, 1024 channels
+        self.layer4 = base.layer4    # Stride 32, 2048 channels
+
+        # Lateral 1x1 convolutions
+        self.lat1 = nn.Conv2d(256, neck_channels, 1)
         self.lat2 = nn.Conv2d(512, neck_channels, 1)
+        self.lat3 = nn.Conv2d(1024, neck_channels, 1)
+        self.lat4 = nn.Conv2d(2048, neck_channels, 1)
+
+        # Smooth convolution at stride 8
+        self.smooth = nn.Sequential(
+            nn.Conv2d(neck_channels, neck_channels, 3, padding=1, bias=False),
+            nn.BatchNorm2d(neck_channels),
+            nn.ReLU(inplace=True)
+        )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = self.maxpool(self.relu(self.bn1(self.conv1(x))))
-        x = self.layer1(x)
-        x2 = self.layer2(x)  # [B, 512, H/8, W/8]
-        return self.lat2(x2)
+        c1 = self.layer1(x)   # [B, 256, H/4, W/4]
+        c2 = self.layer2(c1)  # [B, 512, H/8, W/8]
+        c3 = self.layer3(c2)  # [B, 1024, H/16, W/16]
+        c4 = self.layer4(c3)  # [B, 2048, H/32, W/32]
+
+        # Multi-scale fusion to stride 8:
+        p1 = F.avg_pool2d(self.lat1(c1), kernel_size=2, stride=2)
+        p2 = self.lat2(c2)
+        p3 = F.interpolate(self.lat3(c3), size=c2.shape[-2:], mode="bilinear", align_corners=False)
+        p4 = F.interpolate(self.lat4(c4), size=c2.shape[-2:], mode="bilinear", align_corners=False)
+
+        fused = self.smooth(p1 + p2 + p3 + p4)
+        return fused
 
 class DepthwiseConvBNReLU(nn.Module):
     def __init__(self, in_c: int, out_c: int, kernel_size: int = 3, stride: int = 1, padding: int = 1):
@@ -185,7 +234,7 @@ class DepthwiseResNet6(nn.Module):
         return x
 
 
-def build_backbone(backbone_type: str = "resnet18", neck_channels: int = 128) -> nn.Module:
+def build_backbone(backbone_type: str = "resnet18", neck_channels: int = 128, pretrained: bool = False) -> nn.Module:
     """Builds backbone adapted to output stride-8 feature map with neck_channels."""
     name = backbone_type.lower()
     if name in ["resnet9", "resnet-9"]:
@@ -204,8 +253,8 @@ def build_backbone(backbone_type: str = "resnet18", neck_channels: int = 128) ->
             nn.Conv2d(256, neck_channels, 1)
         )
     elif name in ["resnet18", "resnet-18"]:
-        return ResNet18Stride8(in_channels=3, neck_channels=neck_channels)
+        return ResNet18Stride8(in_channels=3, neck_channels=neck_channels, pretrained=pretrained)
     elif name in ["resnet50", "resnet-50", "resnet54", "resnet-54"]:
-        return ResNet50Stride8(in_channels=3, neck_channels=neck_channels)
+        return ResNet50Stride8(in_channels=3, neck_channels=neck_channels, pretrained=pretrained)
     else:
         raise ValueError(f"Unknown backbone type: {backbone_type}")

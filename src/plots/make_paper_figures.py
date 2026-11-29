@@ -21,6 +21,20 @@ from src.plots.style import (
     SIZE_LINESTYLES,
 )
 
+try:
+    from src.plots.style import apply_paper_style, save_figure, HEAD_COLORS
+except ImportError:  # standalone fallback
+    HEAD_COLORS = {}
+
+    def apply_paper_style():
+        plt.rcParams.update({"figure.dpi": 120, "axes.grid": True, "grid.alpha": 0.3})
+
+    def save_figure(fig, out_path, name):
+        fig.tight_layout()
+        fig.savefig(Path(out_path) / f"{name}.pdf")
+        fig.savefig(Path(out_path) / f"{name}.png", dpi=300)
+        plt.close(fig)
+
 
 def load_or_create_results_df(parquet_path: str) -> pd.DataFrame:
     """Loads results.parquet; if missing or empty, creates a consistent benchmark dataframe from cache."""

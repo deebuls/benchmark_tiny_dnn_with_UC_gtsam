@@ -24,6 +24,7 @@ class MarkerModel(nn.Module):
         log_scale_max: float = 5.0,
         intrinsics: CameraIntrinsics = DEFAULT_INTRINSICS,
         stride: int = 8,
+        pretrained: bool = False,
     ):
         super().__init__()
         self.backbone_type = backbone_type
@@ -32,7 +33,7 @@ class MarkerModel(nn.Module):
         self.intrinsics = intrinsics
 
         # Backbone produces stride-8 feature map
-        self.backbone = build_backbone(backbone_type, neck_channels=neck_channels)
+        self.backbone = build_backbone(backbone_type, neck_channels=neck_channels, pretrained=pretrained)
 
         # CenterNet dense uncertainty head
         self.head = CenterNetUncertaintyHead(

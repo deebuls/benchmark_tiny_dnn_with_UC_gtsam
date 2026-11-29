@@ -33,6 +33,7 @@ def parse_args():
     parser.add_argument("--batch_size", type=int, default=None, help="Batch size per forward pass")
     parser.add_argument("--grad_accum", type=int, default=None, help="Gradient accumulation steps")
     parser.add_argument("--epochs", type=int, default=None, help="Override total epochs")
+    parser.add_argument("--pretrained", action="store_true", help="Use pretrained torchvision weights for backbone")
     parser.add_argument("--seed", type=int, default=None, help="Random seed")
     parser.add_argument("--train_dir", type=str, default="data/synth/train", help="Training data dir")
     parser.add_argument("--val_dir", type=str, default="data/synth/val", help="Validation data dir")
@@ -58,6 +59,8 @@ def main():
         cfg["backbone"]["type"] = args.backbone
     if args.epochs:
         cfg["total_epochs"] = args.epochs
+    if args.pretrained:
+        cfg["backbone"]["pretrained"] = True
     if args.seed:
         cfg["seed"] = args.seed
     if args.batch_size:
@@ -81,8 +84,8 @@ def main():
     print(f"  - Head/NLL:  {head_name}")
     print(f"  - Seed:      {seed_val}")
     print(f"  - Epochs:    {cfg.get('total_epochs')}")
-    print(f"  - train_dir:    {args.train_dir}")
-    print(f"  - val_dir:    {args.val_dir}")
+    print(f"  - train_dir:      {args.train_dir}")
+    print(f"  - val_dir:      {args.val_dir}")
     print(f"  - Output:    {out_dir}")
     print("=" * 60)
 

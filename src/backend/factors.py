@@ -8,6 +8,11 @@ h(T_w_c, p_w) = (azimuth, elevation, rho)
 from typing import Tuple, Optional, List
 import numpy as np
 
+import numpy as np
+from typing import Optional, Tuple
+from scipy.stats import t as student_t
+
+GAUSS_Q75 = 0.6744897501960817  # standard normal 75% quantile
 # Safe GTSAM import
 try:
     import gtsam
@@ -127,68 +132,146 @@ def compute_measurement_and_jacobians(
     return h, H_pose, H_landmark
 
 
-class MarkerMeasurementFactor:
-    """
-    Python wrapper representing a marker observation factor with custom noise model.
-    Supports Mode A (Moment-Matched Gaussian) and Mode B (Native Heavy-Tailed Loss).
-    """
+def effective_sigma(scale, head_type, nu=None, match="variance"):
+    """Map a head's native scale to a Gaussian sigma.
+    match: 'variance' (main condition) or 'quantile' (IQR matching, ablation)."""
+    scale = np.asarray(scale, dtype=np.float64)
 
+    if head_type in ("gaussian", "gaussian_beta", "mse_fixed"):
+        return scale.copy()
+
+    if head_type == "laplace":
+        if match == "variance":
+            return np.sqrt(2.0) * scale             # Var = 2 b^2
+        q75 = np.log(2.0)                           # Laplace(0,b): Q75 = b ln2
+        return scale * q75 / GAUSS_Q75
+
+    if head_type in ("student_t", "student_t_fixed"):
+        nu = np.asarray(nu, dtype=np.float64) * np.ones(3)
+        out = np.empty(3)
+        for i in range(3):
+            if match == "variance" and nu[i] > 2.0:
+                out[i] = scale[i] * np.sqrt(nu[i] / (nu[i] - 2.0))
+            else:
+                if match == "variance":
+                    # variance undefined: fall back to quantile matching
+                    pass  # optionally log a warning
+                out[i] = scale[i] * student_t.ppf(0.75, nu[i]) / GAUSS_Q75
+        return out
+
+    if head_type == "cauchy":                       # nu = 1, variance undefined
+        return scale / GAUSS_Q75                    # Q75 = scale
+
+    raise ValueError(f"unknown head_type {head_type}")
+
+
+class MarkerMeasurementFactor:
     def __init__(
         self,
         pose_key: int,
         landmark_key: int,
         measurement: np.ndarray,      # [azimuth, elevation, rho]
-        scale: np.ndarray,            # [scale_az, scale_el, scale_rho]
-        mode: str = "B",              # "A" or "B"
+        scale: np.ndarray,            # native head scale
+        mode: str = "A",
         head_type: str = "student_t",
         nu: Optional[np.ndarray] = None,
+        match: str = "variance",
+        sigma_min: float = 1e-3,
+        sigma_max: float = 1e1,
     ):
-        self.pose_key = pose_key
-        self.landmark_key = landmark_key
-        self.measurement = measurement
-        self.scale = scale
-        self.mode = mode
-        self.head_type = head_type
-        self.nu = nu if nu is not None else np.array([3.0, 3.0, 3.0])
+        assert mode in ("A", "B")
+        self.pose_key, self.landmark_key = pose_key, landmark_key
+        self.measurement = np.asarray(measurement, dtype=np.float64)
+        self.scale = np.asarray(scale, dtype=np.float64)
+        self.mode, self.head_type = mode, head_type
+        self.nu = np.full(3, 3.0) if nu is None else np.asarray(nu, float) * np.ones(3)
 
-    def evaluate_residual(self, T_w_c: np.ndarray, p_w: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Returns whitened residual vector [3] and Jacobians [3, 6], [3, 3]."""
+        if mode == "A":
+            eff = effective_sigma(self.scale, head_type, self.nu, match)
+        else:
+            eff = self.scale.copy()                 # Mode B whitens by native scale
+        # clamp so the graph stays well conditioned (report these values)
+        self.eff_scale = np.clip(eff, sigma_min, sigma_max)
+
+    def evaluate_residual(self, T_w_c, p_w):
         h, H_pose, H_lm = compute_measurement_and_jacobians(T_w_c, p_w)
         residual = self.measurement - h
-        # Wrap azimuth residual
         residual[0] = (residual[0] + np.pi) % (2.0 * np.pi) - np.pi
 
-        # Scale weighting per output
-        eff_scale = np.copy(self.scale)
-        if self.mode == "A":
-            # Mode A: Gaussian moment-matching
-            if self.head_type in ["student_t", "student_t_fixed"]:
-                for i in range(3):
-                    if self.nu[i] > 2.0:
-                        eff_scale[i] = self.scale[i] * np.sqrt(self.nu[i] / (self.nu[i] - 2.0))
-            elif self.head_type == "cauchy":
-                # Quantile matching: match IQR of Cauchy (2*scale) to Gaussian (1.349*sigma)
-                eff_scale = self.scale * (1.0 / 0.6745)
-
-        # Whitened residual
-        r_white = residual / eff_scale
-        H_pose_white = -H_pose / eff_scale[:, None]
-        H_lm_white = -H_lm / eff_scale[:, None]
-
+        s = self.eff_scale
+        r_white = residual / s
+        H_pose_white = -H_pose / s[:, None]
+        H_lm_white = -H_lm / s[:, None]
         return r_white, H_pose_white, H_lm_white
 
-    def compute_irls_weight(self, r_white: np.ndarray) -> np.ndarray:
-        """
-        Computes IRLS weights for Mode B (Native robust likelihood).
-        Student-t: w(r) = (nu + 1) / (nu + r^2)
-        Cauchy: nu = 1 -> w(r) = 2 / (1 + r^2)
-        Gaussian: w(r) = 1.0
-        """
-        if self.mode != "B" or self.head_type in ["gaussian", "gaussian_beta", "mse_fixed"]:
-            return np.ones(3, dtype=np.float64)
+    def compute_irls_weight(self, r_white):
+        if self.mode != "B" or self.head_type in ("gaussian", "gaussian_beta", "mse_fixed"):
+            return np.ones(3)
+        nu = np.ones(3) if self.head_type == "cauchy" else self.nu
+        return (nu + 1.0) / (nu + r_white**2)
 
-        weights = np.ones(3, dtype=np.float64)
-        for i in range(3):
-            nu_i = 1.0 if self.head_type == "cauchy" else float(self.nu[i])
-            weights[i] = (nu_i + 1.0) / (nu_i + r_white[i]**2)
-        return weights
+# class MarkerMeasurementFactor:
+#     """
+#     Python wrapper representing a marker observation factor with custom noise model.
+#     Supports Mode A (Moment-Matched Gaussian) and Mode B (Native Heavy-Tailed Loss).
+#     """
+#
+#     def __init__(
+#         self,
+#         pose_key: int,
+#         landmark_key: int,
+#         measurement: np.ndarray,      # [azimuth, elevation, rho]
+#         scale: np.ndarray,            # [scale_az, scale_el, scale_rho]
+#         mode: str = "B",              # "A" or "B"
+#         head_type: str = "student_t",
+#         nu: Optional[np.ndarray] = None,
+#     ):
+#         self.pose_key = pose_key
+#         self.landmark_key = landmark_key
+#         self.measurement = measurement
+#         self.scale = scale
+#         self.mode = mode
+#         self.head_type = head_type
+#         self.nu = nu if nu is not None else np.array([3.0, 3.0, 3.0])
+#
+#     def evaluate_residual(self, T_w_c: np.ndarray, p_w: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+#         """Returns whitened residual vector [3] and Jacobians [3, 6], [3, 3]."""
+#         h, H_pose, H_lm = compute_measurement_and_jacobians(T_w_c, p_w)
+#         residual = self.measurement - h
+#         # Wrap azimuth residual
+#         residual[0] = (residual[0] + np.pi) % (2.0 * np.pi) - np.pi
+#
+#         # Scale weighting per output
+#         eff_scale = np.copy(self.scale)
+#         if self.mode == "A":
+#             # Mode A: Gaussian moment-matching
+#             if self.head_type in ["student_t", "student_t_fixed"]:
+#                 for i in range(3):
+#                     if self.nu[i] > 2.0:
+#                         eff_scale[i] = self.scale[i] * np.sqrt(self.nu[i] / (self.nu[i] - 2.0))
+#             elif self.head_type == "cauchy":
+#                 # Quantile matching: match IQR of Cauchy (2*scale) to Gaussian (1.349*sigma)
+#                 eff_scale = self.scale * (1.0 / 0.6745)
+#
+#         # Whitened residual
+#         r_white = residual / eff_scale
+#         H_pose_white = -H_pose / eff_scale[:, None]
+#         H_lm_white = -H_lm / eff_scale[:, None]
+#
+#         return r_white, H_pose_white, H_lm_white
+#
+#     def compute_irls_weight(self, r_white: np.ndarray) -> np.ndarray:
+#         """
+#         Computes IRLS weights for Mode B (Native robust likelihood).
+#         Student-t: w(r) = (nu + 1) / (nu + r^2)
+#         Cauchy: nu = 1 -> w(r) = 2 / (1 + r^2)
+#         Gaussian: w(r) = 1.0
+#         """
+#         if self.mode != "B" or self.head_type in ["gaussian", "gaussian_beta", "mse_fixed"]:
+#             return np.ones(3, dtype=np.float64)
+#
+#         weights = np.ones(3, dtype=np.float64)
+#         for i in range(3):
+#             nu_i = 1.0 if self.head_type == "cauchy" else float(self.nu[i])
+#             weights[i] = (nu_i + 1.0) / (nu_i + r_white[i]**2)
+#         return weights

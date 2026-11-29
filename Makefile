@@ -16,9 +16,9 @@ logo:
 
 synth:
 	@echo ">>> Generating synthetic dataset splits (Train, Val, Calib)..."
-	PYTHONPATH=. $(PYTHON) src/synth/generate.py --split train --num_images 10000 --workers 4 --out_dir data/synth/train
-	PYTHONPATH=. $(PYTHON) src/synth/generate.py --split val   --num_images 1000  --workers 4 --out_dir data/synth/val
-	PYTHONPATH=. $(PYTHON) src/synth/generate.py --split calib --num_images 1000  --workers 4 --out_dir data/synth/calib
+	PYTHONPATH=. $(PYTHON) src/synth/generate.py --split train --num_images 1000 --workers 4 --out_dir data/synth/train
+	PYTHONPATH=. $(PYTHON) src/synth/generate.py --split val   --num_images 200  --workers 4 --out_dir data/synth/val
+	PYTHONPATH=. $(PYTHON) src/synth/generate.py --split calib --num_images 200  --workers 4 --out_dir data/synth/calib
 	@echo ">>> Generating all 3 validation scenes/rooms..."
 	PYTHONPATH=. $(PYTHON) src/blender/render.py --room room1_small_office --density medium --condition nominal --frames 300 --out_dir data/blender/room1_nominal
 	PYTHONPATH=. $(PYTHON) src/blender/render.py --room room1_small_office --density medium --condition motion_blur --frames 300 --out_dir data/blender/room1_motion_blur
@@ -31,7 +31,7 @@ train:
 
 train-all:
 	@echo ">>> Training ALL 18 model combinations (6 heads x 3 backbones)..."
-	for bb in resnet50 resnet18 resnet9; do \
+	for bb in resnet18 resnet50 resnet9; do \
 		for head in gaussian gaussian_beta student_t student_t_fixed cauchy mse_fixed; do \
 			echo "============================================================"; \
 			echo ">>> Training Backbone: $$bb | Head: $$head (Epochs: $(EPOCHS), Seed: $(SEED))"; \
@@ -167,7 +167,7 @@ experiments-smoke:
 	PYTHONPATH=. $(PYTHON) scripts/run_experiments.py --smoke
 
 benchmark:
-	PYTHONPATH=. $(PYTHON) src/eval/benchmark_and_plot.py
+	PYTHONPATH=. $(PYTHON) src/eval/benchmark_and_plot.py --val_data_dir $(SYNTH_VAL_DIR)
 
 video:
 	PYTHONPATH=. $(PYTHON) src/plots/make_video.py --backbone $(BACKBONE) --head $(HEAD) --mode $(MODE)
@@ -176,7 +176,7 @@ video-all:
 	PYTHONPATH=. $(PYTHON) src/plots/make_video.py --all
 
 plots:
-	#PYTHONPATH=. $(PYTHON) src/plots/make_paper_figures.py
+	PYTHONPATH=. $(PYTHON) src/plots/make_paper_figures.py
 	PYTHONPATH=. $(PYTHON) src/plots/make_capacity_benchmark.py --results results.parquet --out_dir reports/paper_figures
 	PYTHONPATH=. $(PYTHON) src/plots/make_metric_figures.py --results results.parquet --out_dir reports/paper_figures
 
