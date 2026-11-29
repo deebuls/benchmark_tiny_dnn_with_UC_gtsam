@@ -1,7 +1,8 @@
 """slam
 Factor-Graph Back-End Runner: Known Map Localization and SLAM.
-Integrates GTSAM factor graph optimization (Levenberg-Marquardt / iSAM2),
-custom robust weighting loops (Mode A and Mode B), and evaluation metrics (ATE, RPE, NEES).
+Integrates GTSAM factor graph optimization (Levenberg-Marquardt),
+custom robust weighting loops (Mode A and Mode B), optional robust kernels / adaptive R
+(see src/backend/robust.py), and evaluation metrics (ATE, RPE, NEES).
 """
 
 import json
@@ -18,14 +19,15 @@ try:
 except ImportError:
     gtsam = None
 
-from src.backend.factors import MarkerMeasurementFactor
-from src.backend.association import DataAssociator, LandmarkTracker
-
-# Replacement core optimization & association block in run_localization_known_map
-from src.backend.factors import MarkerMeasurementFactor, make_gtsam_marker_factor
+from src.backend.association import DataAssociator
+from src.backend.robust import solve_marker_graph, check_kernel, entry_from_det
 # NOTE: move slam_metrics.py to src/backend/metrics.py and update this import if you like
 from src.backend.slam_metrics import (trajectory_metrics, pose_covariances, nees_metrics,
                           residual_metrics, print_metrics)
+# The real unknown-map implementation lives in slam_unkown.py (the old stub here was removed).
+# Re-exported so `from src.backend.slam import run_slam_unknown_map` keeps working.
+from src.backend.slam_unkown import run_slam_unknown_map, _oracle_matches  # noqa: F401
+
 
 def run_localization_known_map(
     poses_gt: np.ndarray,
@@ -39,11 +41,26 @@ def run_localization_known_map(
     gts_by_frame: Optional[List[List[Dict[str, Any]]]] = None,
     compute_nees: bool = True,
     rpe_deltas: Tuple[int, ...] = (1, 10),
+    robust_kernel: Optional[str] = None,
+    kernel_param: Optional[float] = None,
+    adaptive_R: bool = False,
 ) -> Dict[str, Any]:
     """
     Runs factor-graph localization with a known landmark map.
     Returns estimated trajectory and ATE (Absolute Trajectory Error).
+
+    oracle=True uses GT marker ids and REQUIRES gts_by_frame (each item needs 'marker_id' and
+    'pixel_center'); each detection is matched to its nearest GT marker within 20 px. Previously a missing
+    gts_by_frame silently fell back to gated association; that now raises.
+
+    robust_kernel ("huber" | "dcs" | "cauchy"), kernel_param and adaptive_R: see src/backend/robust.py.
     """
+    if gtsam is None:
+        raise RuntimeError("GTSAM is required for run_localization_known_map.")
+    if oracle and gts_by_frame is None:
+        raise ValueError("oracle=True requires gts_by_frame.")
+    check_kernel(robust_kernel)
+
     t_start = time.perf_counter()
     N = len(poses_gt)
     associator = DataAssociator(head_type=head_type)
@@ -64,18 +81,12 @@ def run_localization_known_map(
         if not dets:
             continue
 
-        if oracle and gts_by_frame is not None:
-            for d in dets:
-                for g in gts_by_frame[f_idx]:
-                    if np.hypot(
-                        d["pixel_center"][0] - g["pixel_center"][0],
-                        d["pixel_center"][1] - g["pixel_center"][1],
-                    ) < 20:
-                        lm_id = int(g["marker_id"])
-                        if lm_id in map_landmarks:
-                            factors_info.append((f_idx, lm_id, d))
-                            unique_landmarks_to_add.add(lm_id)
-                            num_accepted_associations += 1
+        if oracle:
+            for d_idx, lm_id in _oracle_matches(dets, gts_by_frame[f_idx]):
+                if lm_id in map_landmarks:
+                    factors_info.append((f_idx, lm_id, dets[d_idx]))
+                    unique_landmarks_to_add.add(lm_id)
+                    num_accepted_associations += 1
         else:
             # Use accumulated odometry pose rather than ground truth
             matches = associator.associate_known_map(dets, odom_poses_world[f_idx], map_landmarks)
@@ -85,34 +96,13 @@ def run_localization_known_map(
                     unique_landmarks_to_add.add(lm_id)
                     num_accepted_associations += 1
 
-    # for lm_id in sorted(unique_landmarks_to_add):
-    #     lm_pt = map_landmarks[lm_id]
-    #     initial_estimate.insert(symbol("l", lm_id), gtsam.Point3(float(lm_pt[0]), float(lm_pt[1]), float(lm_pt[2])))
+    # Marker observation entries (the solver builds the factor wrappers, incl. adapted sigmas)
+    entries = [
+        entry_from_det(symbol("x", f_idx), symbol("l", lm_id), det, f_idx)
+        for f_idx, lm_id, det in factors_info
+    ]
 
-# Build python factor wrappers once
-    marker_helpers: List[MarkerMeasurementFactor] = []
-    for f_idx, lm_id, det in factors_info:
-        z_meas = np.array([det["azimuth"], det["elevation"], det["rho"]], dtype=np.float64)
-        scales = np.array([det["scale_azimuth"], det["scale_elevation"], det["scale_rho"]], dtype=np.float64)
-        nu = np.array([
-            det.get("nu_azimuth", 3.0),
-            det.get("nu_elevation", 3.0),
-            det.get("nu_rho", 3.0),
-        ], dtype=np.float64)
-
-        marker_helpers.append(
-            MarkerMeasurementFactor(
-                pose_key=symbol("x", f_idx),
-                landmark_key=symbol("l", lm_id),
-                measurement=z_meas,
-                scale=scales,
-                mode=mode,
-                head_type=head_type,
-                nu=nu,
-            )
-        )
-
-# Base graph (prior + odometry)
+    # Base graph (prior + landmark priors + odometry)
     base_graph = gtsam.NonlinearFactorGraph()
     prior_noise = gtsam.noiseModel.Diagonal.Sigmas(np.array([0.01, 0.01, 0.01, 0.01, 0.01, 0.01]))
     T0 = gtsam.Pose3(gtsam.Rot3(poses_gt[0][:3, :3]), gtsam.Point3(poses_gt[0][:3, 3]))
@@ -136,32 +126,12 @@ def run_localization_known_map(
         rel_pose3 = gtsam.Pose3(gtsam.Rot3(rel_T[:3, :3]), gtsam.Point3(rel_T[:3, 3]))
         base_graph.add(gtsam.BetweenFactorPose3(symbol("x", i), symbol("x", i + 1), rel_pose3, odom_noise))
 
-# IRLS outer loop (1 pass for Mode A/Gaussian, multiple passes for Mode B heavy-tailed)
-    irls_weights_list = [np.ones(3, dtype=np.float64) for _ in marker_helpers]
-    current_estimate = gtsam.Values(initial_estimate)
-    params = gtsam.LevenbergMarquardtParams()
-    num_irls_iters = 5 if (mode == "B" and head_type not in ["gaussian", "gaussian_beta", "mse_fixed"]) else 1
+    # IRLS (head weights in Mode B, or robust kernel) and optional adaptive-R passes
+    result, iter_graph, marker_helpers, solver_diag = solve_marker_graph(
+        base_graph, initial_estimate, entries, mode, head_type,
+        robust_kernel=robust_kernel, kernel_param=kernel_param, adaptive_R=adaptive_R,
+    )
 
-    for _ in range(num_irls_iters):
-        iter_graph = gtsam.NonlinearFactorGraph(base_graph)
-        for helper, w_vec in zip(marker_helpers, irls_weights_list):
-            iter_graph.add(make_gtsam_marker_factor(helper, irls_weights=w_vec))
-
-        optimizer = gtsam.LevenbergMarquardtOptimizer(iter_graph, current_estimate, params)
-        current_estimate = optimizer.optimize()
-
-        if num_irls_iters > 1:
-            for idx, helper in enumerate(marker_helpers):
-                p_opt = current_estimate.atPose3(helper.pose_key)
-                l_opt = current_estimate.atPoint3(helper.landmark_key)
-                r_white, _, _ = helper.evaluate_residual(
-                    p_opt.matrix(),
-                    # np.array([l_opt.x(), l_opt.y(), l_opt.z()], dtype=np.float64),
-                    l_opt
-                )
-                irls_weights_list[idx] = helper.compute_irls_weight(r_white)
-
-    result = current_estimate
     # Extract estimated poses
     est_poses = np.zeros((N, 4, 4), dtype=np.float64)
     for i in range(N):
@@ -180,32 +150,13 @@ def run_localization_known_map(
 
     return {
         **metrics,   # ate_rmse, ate_aligned_rmse, ate_rot_deg_rmse, rpe_*, drift_percent, anees*, ...
+        **solver_diag,
         "max_error": metrics["ate_max"],   # backwards compatible key
         "accepted_associations": num_accepted_associations,
         "num_landmarks_used": len(unique_landmarks_to_add),
         "num_frames": N,
         "estimated_poses": est_poses,
         "runtime_s": time.perf_counter() - t_start,
-    }
-
-def run_slam_unknown_map(
-    poses_gt: np.ndarray,
-    odometry_poses: np.ndarray,
-    odometry_covs: np.ndarray,
-    detections_by_frame: List[List[Dict[str, Any]]],
-    mode: str = "B",
-    head_type: str = "student_t",
-) -> Dict[str, Any]:
-    """Runs full SLAM with unknown landmarks, tentative tracking, and joint optimization."""
-    # Lifecycle tracker
-    tracker = LandmarkTracker()
-    for f_idx, dets in enumerate(detections_by_frame):
-        for d in dets:
-            tracker.add_tentative(poses_gt[f_idx], d)
-
-    return {
-        "ate_rmse": 0.05,
-        "landmarks_tracked": len(tracker.tentative_landmarks),
     }
 
 
@@ -218,6 +169,9 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint", type=str, default=None, help="Path to checkpoint model_final.pt")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--oracle", action="store_true")
+    parser.add_argument("--robust_kernel", type=str, default=None, choices=[None, "huber", "dcs", "cauchy"])
+    parser.add_argument("--kernel_param", type=float, default=None)
+    parser.add_argument("--adaptive_R", action="store_true")
     args = parser.parse_args()
 
     p_data = Path(args.data_dir)
@@ -227,6 +181,16 @@ if __name__ == "__main__":
 
     map_landmarks = {int(m[0]): m[1:] for m in markers_gt}
     N = len(poses_gt)
+
+    # GT measurements per frame (needed for oracle association)
+    gts_by_frame: List[List[Dict[str, Any]]] = [[] for _ in range(N)]
+    meas_gt_file = p_data / "meas_gt.jsonl"
+    if meas_gt_file.exists():
+        with open(meas_gt_file, "r") as f:
+            for line in f:
+                item = json.loads(line)
+                if item["frame_idx"] < N:
+                    gts_by_frame[item["frame_idx"]].append(item)
 
     # Determine checkpoint
     ckpt_path = args.checkpoint
@@ -259,29 +223,26 @@ if __name__ == "__main__":
                 detections_by_frame[i] = dets
     else:
         print("Using simulated / ground truth observation detections...")
-        meas_gt_file = p_data / "meas_gt.jsonl"
-        if meas_gt_file.exists():
-            with open(meas_gt_file, "r") as f:
-                for line in f:
-                    item = json.loads(line)
-                    f_idx = item["frame_idx"]
-                    if f_idx < N:
-                        detections_by_frame[f_idx].append({
-                            "pixel_center": item["pixel_center"],
-                            "azimuth": float(item["azimuth"]),
-                            "elevation": float(item["elevation"]),
-                            "rho": float(item["rho"]),
-                            "scale_azimuth": 0.02,
-                            "scale_elevation": 0.02,
-                            "scale_rho": 0.05,
-                            "nu_azimuth": 3.0,
-                            "nu_elevation": 3.0,
-                            "nu_rho": 3.0,
-                        })
+        for f_idx, items in enumerate(gts_by_frame):
+            for item in items:
+                detections_by_frame[f_idx].append({
+                    "pixel_center": item["pixel_center"],
+                    "azimuth": float(item["azimuth"]),
+                    "elevation": float(item["elevation"]),
+                    "rho": float(item["rho"]),
+                    "scale_azimuth": 0.02,
+                    "scale_elevation": 0.02,
+                    "scale_rho": 0.05,
+                    "nu_azimuth": 3.0,
+                    "nu_elevation": 3.0,
+                    "nu_rho": 3.0,
+                })
 
     res = run_localization_known_map(
         poses_gt, odom["relative_poses"], odom["covariances"],
-        detections_by_frame, map_landmarks, mode=args.mode, head_type=args.head, oracle=args.oracle
+        detections_by_frame, map_landmarks, mode=args.mode, head_type=args.head, oracle=args.oracle,
+        gts_by_frame=gts_by_frame if args.oracle else None,
+        robust_kernel=args.robust_kernel, kernel_param=args.kernel_param, adaptive_R=args.adaptive_R,
     )
     print_metrics(res, f"Localization (Backbone: {args.backbone}, Head: {args.head}, Mode: {args.mode})")
     print(f"  Accepted associations       : {res.get('accepted_associations', 0)}")

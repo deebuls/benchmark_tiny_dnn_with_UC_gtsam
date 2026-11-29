@@ -1,0 +1,16 @@
+\begin{table*}[t]
+\centering
+\caption{Localization (known map): RESNET50 with MSE and a constant-covariance factor graph vs. RESNET9 with uncertainty heads (Mode B). $\Delta$ATE is relative to the baseline.}
+\label{tab:capacity_localization}
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Model} & \textbf{ATE (m)} & \textbf{Rot (deg)} & \textbf{RPE (m)} & \textbf{Fail (\%)} & \textbf{$\Delta$ATE} \\
+\midrule
+RESNET50 / mse\_fixed (baseline) & 0.028 & 0.591 & 3.563 & 0.0 & +0\% \\
+\midrule
+RESNET9 / student\_t\_fixed & 0.024 & 0.553 & 3.562 & 0.0 & -14\% \\
+RESNET9 / cauchy & 0.022 & 0.529 & 3.560 & 0.0 & -21\% \\
+RESNET9 / mse\_fixed & 0.058 & 0.906 & 3.566 & 0.0 & +107\% \\
+\bottomrule
+\end{tabular}
+\end{table*}

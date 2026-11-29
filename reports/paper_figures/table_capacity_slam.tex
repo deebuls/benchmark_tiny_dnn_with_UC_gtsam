@@ -1,0 +1,16 @@
+\begin{table*}[t]
+\centering
+\caption{SLAM (unknown map): RESNET50 with MSE and a constant-covariance factor graph vs. RESNET9 with uncertainty heads (Mode B). $\Delta$ATE is relative to the baseline.}
+\label{tab:capacity_slam}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Model} & \textbf{ATE (m)} & \textbf{Rot (deg)} & \textbf{RPE (m)} & \textbf{LM RMSE (m)} & \textbf{Fail (\%)} & \textbf{$\Delta$ATE} \\
+\midrule
+RESNET50 / mse\_fixed (baseline) & 0.053 & 1.434 & 0.007 & 0.103 & 0.0 & +0\% \\
+\midrule
+RESNET9 / student\_t\_fixed & 0.073 & 1.433 & 0.007 & 0.157 & 0.0 & +37\% \\
+RESNET9 / cauchy & 0.075 & 1.457 & 0.007 & 0.212 & 0.0 & +42\% \\
+RESNET9 / mse\_fixed & 0.106 & 1.670 & 0.008 & 0.254 & 0.0 & +99\% \\
+\bottomrule
+\end{tabular}
+\end{table*}

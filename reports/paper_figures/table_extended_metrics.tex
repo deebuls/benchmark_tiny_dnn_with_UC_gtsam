@@ -1,0 +1,26 @@
+\begin{table*}[t]
+\centering
+\caption{Extended metrics (mean $\pm$ std over runs). ANEES/6 $\approx 1$ and $\chi^2 \approx 3$ indicate a calibrated model.}
+\label{tab:extended_metrics}
+\begin{tabular}{llccccccc}
+\toprule
+\textbf{Backbone} & \textbf{Head} & \textbf{ATE (m)} & \textbf{Rot (deg)} & \textbf{RPE-t (m)} & \textbf{Drift (\%)} & \textbf{ANEES/6} & \textbf{$\chi^2$} & \textbf{Fail (\%)} \\
+\midrule
+resnet18 & cauchy & 0.050 $\pm$ 0.080 & 0.967 $\pm$ 1.208 & 3.582 $\pm$ 0.049 & 0.496 $\pm$ 0.269 & 9.432 $\pm$ 22.699 & 27.969 $\pm$ 87.530 & 0.0 \\
+resnet18 & gaussian & 0.046 $\pm$ 0.042 & 0.770 $\pm$ 0.478 & 3.562 $\pm$ 0.005 & 0.525 $\pm$ 0.186 & 0.989 $\pm$ 0.252 & 1.670 $\pm$ 0.374 & 0.0 \\
+resnet18 & gaussian\_beta & 0.025 $\pm$ 0.006 & 0.681 $\pm$ 0.062 & 3.568 $\pm$ 0.003 & 0.588 $\pm$ 0.147 & 0.737 $\pm$ 0.182 & 1.176 $\pm$ 0.409 & 0.0 \\
+resnet18 & mse\_fixed & 0.036 $\pm$ 0.033 & 0.735 $\pm$ 0.369 & 3.565 $\pm$ 0.007 & 0.727 $\pm$ 0.323 & 0.720 $\pm$ 0.315 & 0.822 $\pm$ 0.834 & 0.0 \\
+resnet18 & student\_t\_fixed & 0.025 $\pm$ 0.013 & 0.513 $\pm$ 0.123 & 3.561 $\pm$ 0.005 & 0.476 $\pm$ 0.097 & 0.855 $\pm$ 0.161 & 1.404 $\pm$ 0.530 & 0.0 \\
+resnet50 & cauchy & 0.032 $\pm$ 0.062 & 0.594 $\pm$ 0.672 & 3.570 $\pm$ 0.040 & 0.559 $\pm$ 0.203 & 3.754 $\pm$ 11.793 & 2.014 $\pm$ 2.107 & 0.0 \\
+resnet50 & gaussian & 0.053 $\pm$ 0.046 & 0.843 $\pm$ 0.538 & 3.557 $\pm$ 0.005 & 0.624 $\pm$ 0.235 & 1.325 $\pm$ 0.278 & 1.477 $\pm$ 0.300 & 0.0 \\
+resnet50 & gaussian\_beta & 0.024 $\pm$ 0.009 & 0.570 $\pm$ 0.088 & 3.561 $\pm$ 0.005 & 0.550 $\pm$ 0.125 & 0.834 $\pm$ 0.161 & 1.369 $\pm$ 0.489 & 0.0 \\
+resnet50 & mse\_fixed & 0.028 $\pm$ 0.017 & 0.591 $\pm$ 0.174 & 3.563 $\pm$ 0.003 & 0.602 $\pm$ 0.282 & 0.872 $\pm$ 0.229 & 1.226 $\pm$ 0.869 & 0.0 \\
+resnet50 & student\_t\_fixed & 0.026 $\pm$ 0.010 & 0.534 $\pm$ 0.122 & 3.562 $\pm$ 0.004 & 0.398 $\pm$ 0.110 & 1.092 $\pm$ 0.199 & 1.858 $\pm$ 0.370 & 0.0 \\
+resnet9 & cauchy & 0.022 $\pm$ 0.005 & 0.527 $\pm$ 0.058 & 3.560 $\pm$ 0.003 & 0.629 $\pm$ 0.172 & 1.034 $\pm$ 0.083 & 2.013 $\pm$ 0.652 & 0.0 \\
+resnet9 & gaussian & 0.050 $\pm$ 0.043 & 0.798 $\pm$ 0.432 & 3.560 $\pm$ 0.012 & 0.608 $\pm$ 0.378 & 1.131 $\pm$ 0.222 & 1.767 $\pm$ 0.480 & 0.0 \\
+resnet9 & gaussian\_beta & 0.036 $\pm$ 0.028 & 0.776 $\pm$ 0.357 & 3.560 $\pm$ 0.008 & 0.813 $\pm$ 0.338 & 0.778 $\pm$ 0.197 & 1.362 $\pm$ 0.455 & 0.0 \\
+resnet9 & mse\_fixed & 0.058 $\pm$ 0.071 & 0.906 $\pm$ 0.463 & 3.566 $\pm$ 0.020 & 0.793 $\pm$ 0.741 & 8.455 $\pm$ 31.990 & 17.134 $\pm$ 78.380 & 0.0 \\
+resnet9 & student\_t\_fixed & 0.030 $\pm$ 0.019 & 0.631 $\pm$ 0.214 & 3.560 $\pm$ 0.008 & 0.614 $\pm$ 0.224 & 1.079 $\pm$ 0.301 & 2.036 $\pm$ 0.421 & 0.0 \\
+\bottomrule
+\end{tabular}
+\end{table*}

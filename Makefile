@@ -161,7 +161,7 @@ backend-all-heads:
 	done
 
 experiments:
-	PYTHONPATH=. $(PYTHON) scripts/run_experiments.py
+	PYTHONPATH=. $(PYTHON) scripts/run_protocol_experiments.py
 
 experiments-smoke:
 	PYTHONPATH=. $(PYTHON) scripts/run_experiments.py --smoke
@@ -179,6 +179,16 @@ plots:
 	PYTHONPATH=. $(PYTHON) src/plots/make_paper_figures.py
 	PYTHONPATH=. $(PYTHON) src/plots/make_capacity_benchmark.py --results results.parquet --out_dir reports/paper_figures
 	PYTHONPATH=. $(PYTHON) src/plots/make_metric_figures.py --results results.parquet --out_dir reports/paper_figures
+	# small model (the claim) and reference model, for the single-backbone figures
+	mkdir -p reports/paper_figures
+	for bb in resnet9 resnet18 resnet50; do \
+	  PYTHONPATH=. $(PYTHON) scripts/plot_results.py --task localization --backbone "$$bb" --odometry 0.2 --condition nominal --out "reports/paper_figures/localization_$$bb"; \
+	done
+	for task in localization slam; do \
+	  PYTHONPATH=. $(PYTHON) scripts/plot_results.py --task "$$task" --mode A --out "reports/paper_figures/$${task}_A"; \
+	done
+	PYTHONPATH=. $(PYTHON) scripts/plot_results.py --task localization --mode B --out reports/paper_figures/localization_B
+
 
 smoke:
 	$(PYTHON) scripts/run_smoke.py

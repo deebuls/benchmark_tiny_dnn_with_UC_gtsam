@@ -43,7 +43,7 @@ from src.backend.slam_unkown import run_slam_unknown_map
 from src.blender.trajectory import simulate_odometry
 from src.eval.metrics import compute_model_compute_cost
 from src.eval.stats import tost_equivalence_test, compute_paired_bootstrap_ci
-from src.eval import baselines as bl
+from src.baselines import baselines as bl
 
 NAN = float("nan")
 
@@ -73,6 +73,7 @@ METRIC_KEYS = [
     "landmarks_confirmed", "duplicate_or_spurious_landmarks",
     # association quality (protocol sec. 7) - filled only if the back-end returns them
     "assoc_precision", "assoc_recall", "false_assoc_rate",
+    "adaptive_mult_mean", "adaptive_mult_max",
     "runtime_s",
 ]
 
@@ -101,6 +102,14 @@ def _eff_sigma():
         return effective_sigma
     except ImportError:
         return None
+
+
+def _describe(e: BaseException) -> str:
+    """repr(FileNotFoundError) hides the path; build a message with the path and the failing source line."""
+    import traceback
+    fr = traceback.extract_tb(e.__traceback__)[-1]
+    fn = getattr(e, "filename", None)
+    return f"{type(e).__name__}: {e}" + (f" [file={fn}]" if fn else "") + f" @ {Path(fr.filename).name}:{fr.lineno}"
 
 
 def holm(pvals) -> np.ndarray:
@@ -163,8 +172,14 @@ def run_backend(task, seq, odom_level, seed, dets, mode, head_type, oracle, extr
         fn, args = run_localization_known_map, (seq["poses"], rel_noisy, covs, dets, seq["landmarks"])
     else:
         fn, args = run_slam_unknown_map, (seq["poses"], rel_noisy, covs, dets)
+    N = len(seq["poses"])
+    kwargs = dict(mode=mode, head_type=head_type, oracle=oracle, **extra)
+    if oracle:  # the back-ends raise without GT ids; before this, oracle silently meant gated association
+        kwargs["gts_by_frame"] = [seq["gt"].get(f, []) for f in range(N)]
+    if task != "localization":
+        kwargs["map_gt"] = seq["landmarks"]  # evaluation only (landmark RMSE / recall / precision)
     t0 = time.perf_counter()
-    res = call_backend(fn, args, dict(mode=mode, head_type=head_type, oracle=oracle, **extra))
+    res = call_backend(fn, args, kwargs)
     return res, time.perf_counter() - t0
 
 
@@ -422,7 +437,7 @@ def run_experiment_trial(method, backbone, seed, mode, task, condition, odometry
         rec.update(status="unsupported", error=str(e), ate_rmse=NAN, is_failure=False)
         return rec
     except Exception as e:  # recorded, not cached -> retried on next run
-        rec.update(status="error", error=repr(e)[:500], ate_rmse=NAN, is_failure=False)
+        rec.update(status="error", error=_describe(e)[:500], ate_rmse=NAN, is_failure=False)
         return rec
 
     ate = float(res["ate_rmse"])
@@ -460,6 +475,49 @@ def iter_trials(cfg) -> Iterator[Dict[str, Any]]:
                        odometry_level=odom, condition=cond, calibration=cal)
 
 
+def preflight(cfg, data_dir) -> None:
+    """Fail fast (before any trial) when required data is missing; warn about missing checkpoints."""
+    specs = [resolve_method(m, cfg.get("baseline_head", "mse_fixed"))
+             for m in list(cfg["heads"]) + list(cfg.get("baselines", []))]
+    needs_val = any(sp["noise"] in ("fixed", "handcrafted") for sp in specs) or "on" in cfg.get("calibration", ["off"])
+    problems, conds = [], list(cfg["conditions"])
+    if needs_val:
+        if cfg.get("val_condition"):
+            conds.append(cfg["val_condition"])
+        else:
+            problems.append("config has no val_condition, but fixed-R / hand-crafted R / calibration need one")
+    for c in conds:
+        p = Path(data_dir + c)
+        role = "val" if c == cfg.get("val_condition") else "test"
+        for fn in ("poses_gt.npy", "markers_gt.npy"):
+            if not (p / fn).exists():
+                problems.append(f"[{role}] missing {p / fn}")
+        if (p / "poses_gt.npy").exists():
+            n, k = len(np.load(str(p / "poses_gt.npy"))), len(list((p / "images").glob("*.jpg")))
+            if k < n:
+                problems.append(f"[{role}] {p}: {k} images for {n} poses")
+        if not (p / "meas_gt.jsonl").exists():
+            print(f"[warn] {p / 'meas_gt.jsonl'} missing: oracle association, fixed-R tuning, hand-crafted/oracle R "
+                  f"and measurement metrics will fail")
+    if any(sp["detector"] == "fiducial" for sp in specs) and not Path(cfg.get("fiducial", {}).get("intrinsics", "")).is_file():
+        problems.append("fiducial baselines need fiducial.intrinsics (.npz with K, dist)")
+    missing = []
+    heads = {sp["head"] for sp in specs if sp["detector"] == "net"}
+    for h, bb, sd in itertools.product(sorted(heads), cfg["backbones"], cfg["seeds"]):
+        try:
+            find_checkpoint(cfg, bb, h, sd)
+        except FileNotFoundError as e:
+            missing.append(str(e))
+    if problems:
+        print("\n=== PREFLIGHT FAILED ===\n  " + "\n  ".join(problems))
+        print(f"  (data_dir prefix = '{data_dir}', conditions = {conds})")
+        raise SystemExit(1)
+    if missing:
+        print(f"[warn] {len(missing)} checkpoints missing; those trials will be recorded as errors, e.g.:")
+        for m in missing[:5]:
+            print("   ", m)
+
+
 def run_experiment_matrix(config_path, data_dir, smoke=False, force=False, device="cuda") -> pd.DataFrame:
     with open(config_path) as f:
         cfg = yaml.safe_load(f)
@@ -477,6 +535,7 @@ def run_experiment_matrix(config_path, data_dir, smoke=False, force=False, devic
     if cfg.get("val_condition") in cfg["conditions"]:
         raise ValueError("val_condition must not be one of the test conditions")
 
+    preflight(cfg, data_dir)
     trials = list(iter_trials(cfg))
     print(f">>> Experiment matrix: {len(trials)} trials | methods: {cfg['heads']} + {cfg.get('baselines', [])}")
     print(f"    backbones={cfg['backbones']} seeds={cfg['seeds']} modes={cfg['modes']} "
@@ -498,8 +557,8 @@ def run_experiment_matrix(config_path, data_dir, smoke=False, force=False, devic
                     json.dump(rec, f, default=_json_default)
         records.append(rec)
         ate = rec.get("ate_rmse", NAN)
-        print(f"[{i}/{len(trials)}] {rec['status']:<11} {key} -> ATE={ate:.3f}m"
-              + (f"  ({rec['error'][:80]})" if rec["error"] else ""))
+        print(f"[{i}/{len(trials)}] {rec['status']:<11} {key} -> ATE=" + (f"{ate:.3f} m" if ate == ate else "n/a")
+              + (f"  ({rec['error'][:220]})" if rec["error"] else ""))
 
     df = pd.DataFrame(records)
     df.to_parquet(out_file)
@@ -611,3 +670,4 @@ if __name__ == "__main__":
         analyze(pd.read_parquet(_cfg.get("output_file", "results.parquet")), _cfg)
     else:
         run_experiment_matrix(args.config, args.data_dir, smoke=args.smoke, force=args.force, device=args.device)
+

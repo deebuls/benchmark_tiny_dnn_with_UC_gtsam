@@ -34,12 +34,13 @@ except ImportError:
     gtsam = None
 
 from src.common.geometry import measurement_to_point3d
-from src.backend.factors import MarkerMeasurementFactor, make_gtsam_marker_factor, compute_measurement_and_jacobians
+from src.backend.factors import compute_measurement_and_jacobians
+from src.backend.robust import solve_marker_graph, entry_from_det, check_kernel, NO_IRLS_HEADS
 from src.backend.association import LandmarkTracker
 from src.backend.slam_metrics import (trajectory_metrics, pose_covariances, nees_metrics,
                           residual_metrics, umeyama_se3)
 
-_NO_IRLS_HEADS = ["gaussian", "gaussian_beta", "mse_fixed"]
+_NO_IRLS_HEADS = list(NO_IRLS_HEADS)  # kept for backwards compatibility
 
 
 # --------------------------------------------------------------------------- #
@@ -200,6 +201,9 @@ def _optimize(
     head_type: str,
     pose0_sigma: float = 0.01,
     lm_prior_sigma: float = 50.0,
+    robust_kernel: Optional[str] = None,
+    kernel_param: Optional[float] = None,
+    adaptive_R: bool = False,
 ) -> Tuple[np.ndarray, Dict[int, np.ndarray], Dict[str, Any]]:
     graph = gtsam.NonlinearFactorGraph()
     init = gtsam.Values()
@@ -213,7 +217,7 @@ def _optimize(
             symbol("x", i), symbol("x", i + 1), gtsam.Pose3(odometry_poses[i]),
             gtsam.noiseModel.Gaussian.Covariance(odometry_covs[i])))
 
-    helpers: List[MarkerMeasurementFactor] = []
+    entries: List[Dict[str, Any]] = []
     used = set()
     for lid, olist in obs.items():
         if lid not in confirmed:
@@ -221,9 +225,7 @@ def _optimize(
         for f, det in olist:
             if f > upto:
                 continue
-            z, s, nu = _det_arrays(det)
-            helpers.append(MarkerMeasurementFactor(
-                symbol("x", f), symbol("l", lid), z, s, mode=mode, head_type=head_type, nu=nu))
+            entries.append(entry_from_det(symbol("x", f), symbol("l", lid), det, f))
             used.add(lid)
 
     weak = gtsam.noiseModel.Isotropic.Sigma(3, lm_prior_sigma)  # only for numerical safety, not an anchor
@@ -232,26 +234,14 @@ def _optimize(
         init.insert(symbol("l", lid), p)
         graph.add(gtsam.PriorFactorPoint3(symbol("l", lid), p, weak))
 
-    use_irls = (mode == "B" and head_type not in _NO_IRLS_HEADS)
-    n_irls = 5 if use_irls else 1
-    weights = [np.ones(3) for _ in helpers]
-    estimate = gtsam.Values(init)
-    params = gtsam.LevenbergMarquardtParams()
-
-    for _ in range(n_irls):
-        g = gtsam.NonlinearFactorGraph(graph)
-        for h, w in zip(helpers, weights):
-            g.add(make_gtsam_marker_factor(h, irls_weights=w))
-        estimate = gtsam.LevenbergMarquardtOptimizer(g, estimate, params).optimize()
-        if use_irls:
-            for k, h in enumerate(helpers):
-                r_white, _, _ = h.evaluate_residual(
-                    estimate.atPose3(h.pose_key).matrix(), estimate.atPoint3(h.landmark_key))
-                weights[k] = h.compute_irls_weight(r_white)
+    # IRLS (head weights in Mode B, or robust kernel) and optional adaptive-R passes
+    estimate, g, helpers, diag = solve_marker_graph(
+        graph, init, entries, mode, head_type,
+        robust_kernel=robust_kernel, kernel_param=kernel_param, adaptive_R=adaptive_R)
 
     poses_new = np.stack([estimate.atPose3(symbol("x", i)).matrix() for i in range(upto + 1)])
     lms_new = {lid: np.asarray(estimate.atPoint3(symbol("l", lid)), dtype=np.float64) for lid in used}
-    info = {"graph": g, "estimate": estimate, "helpers": helpers}  # for covariances / residual stats
+    info = {"graph": g, "estimate": estimate, "helpers": helpers, "diag": diag}  # for covariances / residual stats
     return poses_new, lms_new, info
 
 
@@ -278,9 +268,16 @@ def run_slam_unknown_map(
     lm_prior_sigma: float = 50.0,
     compute_nees: bool = True,
     rpe_deltas: Tuple[int, ...] = (1, 10),
+    robust_kernel: Optional[str] = None,
+    kernel_param: Optional[float] = None,
+    adaptive_R: bool = False,
 ) -> Dict[str, Any]:
     """
     Full SLAM: unknown landmarks, tentative tracking, joint optimisation.
+
+    robust_kernel ("huber" | "dcs" | "cauchy"), kernel_param and adaptive_R are applied in every batch
+    solve (see src/backend/robust.py). They do not change the association gate, which keeps using the
+    detections' native scale so that the gate stays comparable across methods.
 
     oracle=True uses GT marker ids (needs gts_by_frame with 'marker_id' and
     'pixel_center'); use it to isolate the effect of the noise model from
@@ -291,6 +288,8 @@ def run_slam_unknown_map(
         raise RuntimeError("GTSAM is required for run_slam_unknown_map.")
     if oracle and gts_by_frame is None:
         raise ValueError("oracle=True requires gts_by_frame.")
+    check_kernel(robust_kernel)
+    solver_kw = dict(robust_kernel=robust_kernel, kernel_param=kernel_param, adaptive_R=adaptive_R)
 
     t_start = time.perf_counter()
     N = len(poses_gt)
@@ -310,7 +309,7 @@ def run_slam_unknown_map(
             return
         p_new, lms, info = _optimize(poses_est, upto, T0, odometry_poses, odometry_covs,
                                tracker.confirmed_landmarks, obs, mode, head_type,
-                               lm_prior_sigma=lm_prior_sigma)
+                               lm_prior_sigma=lm_prior_sigma, **solver_kw)
         poses_est[:upto + 1] = p_new
         last_opt["info"], last_opt["upto"] = info, upto
         for lid, p in lms.items():
@@ -369,7 +368,8 @@ def run_slam_unknown_map(
         new_obs = {lid: o for lid, o in new_obs.items() if len(o) >= min_obs}
         confirmed = {lid: tracker.confirmed_landmarks[lid] for lid in new_obs}
         poses_est, lms, last_opt["info"] = _optimize(poses_est, N - 1, T0, odometry_poses, odometry_covs,
-                                   confirmed, new_obs, mode, head_type, lm_prior_sigma=lm_prior_sigma)
+                                   confirmed, new_obs, mode, head_type, lm_prior_sigma=lm_prior_sigma,
+                                   **solver_kw)
         last_opt["upto"] = N - 1
         confirmed.update(lms)
         tracker.confirmed_landmarks = confirmed
@@ -399,6 +399,7 @@ def run_slam_unknown_map(
         **stats,
     }
     if info is not None:
+        result.update(info.get("diag", {}))
         result.update(residual_metrics(info["helpers"], info["estimate"]))
         if compute_nees and last_opt.get("upto") == N - 1:
             covs = pose_covariances(info["graph"], info["estimate"], N, symbol)

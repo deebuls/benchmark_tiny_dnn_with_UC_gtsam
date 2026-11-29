@@ -31,7 +31,8 @@ except ImportError:  # pragma: no cover
     gtsam = None
 
 from src.backend.factors import MarkerMeasurementFactor, make_gtsam_marker_factor
-from src.eval.baselines import NISAdaptiveScale, cauchy_weight, dcs_weight, huber_weight
+from src.baselines.baselines import NISAdaptiveScale, cauchy_weight, dcs_weight, huber_weight
+# from src.baselines import baselines as bl
 
 NO_IRLS_HEADS = ("gaussian", "gaussian_beta", "mse_fixed")
 KERNELS = ("huber", "dcs", "cauchy")

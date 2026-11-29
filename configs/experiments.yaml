@@ -13,6 +13,8 @@ heads:
 
 backbones:
   - "resnet9"
+  - "resnet18"
+  - "resnet50"
 
 seeds:
   - 42
@@ -42,10 +44,10 @@ scenes:
 
 conditions:
   - "nominal"
-  # - "motion_blur"
-  # - "low_light"
-  # - "occlusion"
-  # - "distractors"
+  - "motion_blur"
+  - "low_light"
+ # - "occlusion"
+ # - "distractors"
 
 statistical_testing:
   bootstrap_iterations: 1000
@@ -53,3 +55,49 @@ statistical_testing:
   equivalence_margin_ate_pct: 0.15   # 15% margin for TOST / bootstrap
   equivalence_margin_failure_pts: 5.0 # 5% absolute failure difference
   failure_ate_threshold_m: 1.0       # Trajectory failure threshold
+
+heads: [mse_fixed, gaussian, student_t_fixed, gaussian_beta, cauchy]
+baselines: [fixedR_huber, fixedR_cauchy, fixedR_dcs, handcraftedR, oracleR, adaptiveR]
+baseline_head: mse_fixed
+#backbones: [resnet9,resnet18, resnet50]
+reference_backbone: resnet50
+primary_head: student_t          # pre-register before running
+margin_rel: 0.05
+val_condition: medium_nominal               # needs data/blender/room1_val with poses, markers, images, meas_gt
+calibration: ["on"]
+fixed_R_grid: [0.25, 0.5, 1, 2, 4]
+kernel_grid: {huber: [1.0, 1.345, 2.0], dcs: [0.5, 1.0, 2.0]}
+tune_odometry: 0.2
+failure_threshold_m: 1.0
+marker_spacing_m: 1.5
+score_threshold: 0.3
+allow_seed_fallback: false
+#fiducial: {intrinsics: data/blender/intrinsics.npz, marker_size_m: 0.15, dictionary: DICT_APRILTAG_36h11}
+
+observation_noise:
+  outlier_prob: 0.10
+  outlier_scale: 8.0
+  outlier_df: 1.0 # 1.0 = Cauchy-like very fat tail, >1.0 = Student-t
+  backbone_multipliers:
+    resnet9: 1.5
+    resnet18: 1.2
+    resnet50: 1.0
+  heads:
+    gaussian:
+      azimuth: 0.015
+      elevation: 0.015
+      rho_base: 0.03
+      rho_dist_scale: 0.02
+      nu: 3.0
+    student_t:
+      azimuth: 0.02
+      elevation: 0.02
+      rho_base: 0.04
+      rho_dist_scale: 0.025
+      nu: 3.0
+    cauchy:
+      azimuth: 0.02
+      elevation: 0.02
+      rho_base: 0.04
+      rho_dist_scale: 0.025
+      nu: 1.0
