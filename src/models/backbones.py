@@ -41,7 +41,7 @@ class ResNet9(nn.Module):
     """
     def __init__(self, in_channels: int = 3, out_channels: int = 256):
         super().__init__()
-        self.prep = ConvBNReLU(in_channels, 64, kernel_size=3, stride=1, padding=1)
+        self.prep = ConvBNReLU(in_channels, 64, kernel_size=3, stride=2, padding=1)
         
         # Layer 1: stride 2 -> total stride 2
         self.layer1_conv = ConvBNReLU(64, 128, kernel_size=3, stride=2, padding=1)
@@ -52,7 +52,7 @@ class ResNet9(nn.Module):
         self.layer2_res = ResBlock(256)
         
         # Layer 3: stride 2 -> total stride 8
-        self.layer3_conv = ConvBNReLU(256, out_channels, kernel_size=3, stride=2, padding=1)
+        self.layer3_conv = ConvBNReLU(256, out_channels, kernel_size=3, stride=1, padding=1)
         self.layer3_res = ResBlock(out_channels)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -238,10 +238,11 @@ def build_backbone(backbone_type: str = "resnet18", neck_channels: int = 128, pr
     """Builds backbone adapted to output stride-8 feature map with neck_channels."""
     name = backbone_type.lower()
     if name in ["resnet9", "resnet-9"]:
-        return nn.Sequential(
-            ResNet9(in_channels=3, out_channels=256),
-            nn.Conv2d(256, neck_channels, 1)
-        )
+        return ResNet9(in_channels=3, out_channels=neck_channels)
+        # return nn.Sequential(
+        #     ResNet9(in_channels=3, out_channels=256),
+        #     #nn.Conv2d(256, neck_channels, 1)
+        # )
     elif name in ["depthresnet9", "depthresnet-9"]:
         return nn.Sequential(
             DepthwiseResNet9Slim(in_channels=3, out_channels=256),
